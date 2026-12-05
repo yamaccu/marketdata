@@ -232,9 +232,7 @@ def calculate_directional_indicators(
 
     return pd.DataFrame(
         {
-            # 既存のチャート側との互換性のため、列名「ADX14」は維持。
-            # 値はiSPEED初期設定のADX9（DI14）であり、14期間ADXではない。
-            f"ADX{DI_PERIOD}": adx,
+            f"ADX{ADX_PERIOD}": adx,
             f"+DI{period}": plus_di,
             f"-DI{period}": minus_di,
         },
