@@ -451,34 +451,60 @@ def main() -> None:
     clear_old_csvs()
 
     errors: list[str] = []
+    saved_count = 0
 
     for file_name, config in assets.items():
         ticker = config["ticker"]
 
-        try:
-            save_daily_data(
-                file_name=file_name,
-                ticker=ticker,
-            )
+        # 日足と1時間足は独立して処理し、片方の失敗で他方を止めない。
+        for interval, save_data, output_path in (
+            (
+                "1d",
+                lambda: save_daily_data(
+                    file_name=file_name,
+                    ticker=ticker,
+                ),
+                OUTPUT_DIR / f"{file_name}.csv",
+            ),
+            (
+                "1h",
+                lambda: save_hourly_data(
+                    file_name=file_name,
+                    ticker=ticker,
+                    source_timezone=config["source_timezone"],
+                ),
+                OUTPUT_DIR / f"{file_name}_1h.csv",
+            ),
+        ):
+            try:
+                save_data()
+                saved_count += 1
+            except Exception as exc:
+                # 書き込み途中の不完全なCSVが残っていれば削除する。
+                output_path.unlink(missing_ok=True)
+                message = f"{ticker} ({interval}): {exc}"
+                errors.append(message)
+                print(f"警告: {message}")
 
-            save_hourly_data(
-                file_name=file_name,
-                ticker=ticker,
-                source_timezone=config["source_timezone"],
-            )
-
-        except Exception as exc:
-            message = f"{ticker}: {exc}"
-            errors.append(message)
-            print(f"エラー: {message}")
+    print(
+        f"データ取得結果: CSV保存成功 {saved_count}件 / "
+        f"失敗 {len(errors)}件"
+    )
 
     if errors:
-        raise RuntimeError(
-            "一部のデータ取得に失敗しました:\n"
-            + "\n".join(errors)
-        )
+        print("取得失敗一覧:")
+        for message in errors:
+            print(f"  - {message}")
 
-    print("すべての市場データを正常に保存しました")
+    # 全件失敗時は既存CSVの削除をGitHubに反映させない。
+    if saved_count == 0:
+        raise RuntimeError("市場データを1件も保存できませんでした")
+
+    if errors:
+        print("一部のデータ取得に失敗しましたが、正常なCSVを保存します")
+        print(f"::warning::市場データの一部取得失敗 ({len(errors)}件)。詳細は取得失敗一覧を確認してください。")
+    else:
+        print("すべての市場データを正常に保存しました")
 
 
 if __name__ == "__main__":
