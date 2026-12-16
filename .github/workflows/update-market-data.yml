@@ -30,6 +30,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: 市場データを取得する
+        id: fetch
         run: python fetch_data.py
 
       - name: CSVの変更をGitHubへ保存する
@@ -61,3 +62,9 @@ jobs:
               sleep 10
             done
           fi
+
+      - name: 一部取得失敗を実行結果に反映する
+        if: ${{ steps.fetch.outputs.partial_failure == 'true' }}
+        run: |
+          echo "::error::一部の市場データを取得できませんでした。取得ステップの失敗一覧を確認してください。"
+          exit 1
