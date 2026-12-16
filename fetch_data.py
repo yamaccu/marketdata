@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+import os
 import re
+from tempfile import NamedTemporaryFile
 
 import pandas as pd
 import yfinance as yf
@@ -106,16 +108,23 @@ def load_stocks() -> dict[str, dict[str, str]]:
     return assets
 
 
-def clear_old_csvs() -> None:
-    """新しいデータ取得前にdata配下の既存CSVをすべて削除する。"""
-
-    deleted = 0
-
+def prune_unconfigured_csvs(active_csvs: set[Path]) -> None:
+    """設定から外れた銘柄のCSVだけを削除する。"""
     for csv_path in OUTPUT_DIR.glob("*.csv"):
-        csv_path.unlink()
-        deleted += 1
+        if csv_path not in active_csvs:
+            csv_path.unlink()
+            print(f"設定対象外のCSVを削除しました: {csv_path}")
 
-    print(f"既存CSVを{deleted}件削除しました")
+
+def write_csv_atomically(output: pd.DataFrame, output_path: Path) -> None:
+    """書き込み完了まで前回のCSVを残す。"""
+    with NamedTemporaryFile(dir=output_path.parent, suffix=".tmp", delete=False) as temp:
+        temp_path = Path(temp.name)
+    try:
+        output.to_csv(temp_path, index=False, encoding="utf-8", float_format="%.1f")
+        temp_path.replace(output_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def download_data(
@@ -322,12 +331,7 @@ def save_daily_data(
 
     output_path = OUTPUT_DIR / f"{file_name}.csv"
 
-    output.to_csv(
-        output_path,
-        index=False,
-        encoding="utf-8",
-        float_format="%.1f",
-    )
+    write_csv_atomically(output, output_path)
 
     print(
         f"{ticker} 日足: {len(output)}行を保存しました "
@@ -417,12 +421,7 @@ def save_hourly_data(
 
     output_path = OUTPUT_DIR / f"{file_name}_1h.csv"
 
-    output.to_csv(
-        output_path,
-        index=False,
-        encoding="utf-8",
-        float_format="%.1f",
-    )
+    write_csv_atomically(output, output_path)
 
     print(
         f"{ticker} 1時間足: {len(output)}行を保存しました "
@@ -448,7 +447,11 @@ def main() -> None:
         f"固定{len(FIXED_ASSETS)}資産 + 登録銘柄{len(stocks)}件を取得します"
     )
 
-    clear_old_csvs()
+    active_csvs = {
+        OUTPUT_DIR / f"{file_name}{suffix}.csv"
+        for file_name in assets
+        for suffix in ("", "_1h")
+    }
 
     errors: list[str] = []
     saved_count = 0
@@ -457,14 +460,13 @@ def main() -> None:
         ticker = config["ticker"]
 
         # 日足と1時間足は独立して処理し、片方の失敗で他方を止めない。
-        for interval, save_data, output_path in (
+        for interval, save_data in (
             (
                 "1d",
                 lambda: save_daily_data(
                     file_name=file_name,
                     ticker=ticker,
                 ),
-                OUTPUT_DIR / f"{file_name}.csv",
             ),
             (
                 "1h",
@@ -473,15 +475,12 @@ def main() -> None:
                     ticker=ticker,
                     source_timezone=config["source_timezone"],
                 ),
-                OUTPUT_DIR / f"{file_name}_1h.csv",
             ),
         ):
             try:
                 save_data()
                 saved_count += 1
             except Exception as exc:
-                # 書き込み途中の不完全なCSVが残っていれば削除する。
-                output_path.unlink(missing_ok=True)
                 message = f"{ticker} ({interval}): {exc}"
                 errors.append(message)
                 print(f"警告: {message}")
@@ -496,12 +495,18 @@ def main() -> None:
         for message in errors:
             print(f"  - {message}")
 
-    # 全件失敗時は既存CSVの削除をGitHubに反映させない。
+    # 全件失敗時は既存CSVを変更せず、保存ステップにも進まない。
     if saved_count == 0:
         raise RuntimeError("市場データを1件も保存できませんでした")
 
+    prune_unconfigured_csvs(active_csvs)
+
     if errors:
-        print("一部のデータ取得に失敗しましたが、正常なCSVを保存します")
+        github_output = os.environ.get("GITHUB_OUTPUT")
+        if github_output:
+            with Path(github_output).open("a", encoding="utf-8") as output_file:
+                output_file.write("partial_failure=true\n")
+        print("一部のデータ取得に失敗しました。成功分を保存し、失敗分の前回CSVは残します")
         print(f"::warning::市場データの一部取得失敗 ({len(errors)}件)。詳細は取得失敗一覧を確認してください。")
     else:
         print("すべての市場データを正常に保存しました")
